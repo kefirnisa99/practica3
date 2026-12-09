@@ -13,27 +13,27 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Шаг 1: Сборка и упаковка внутри Linux-контейнера (так как раннер на Windows)
       - name: Build and Package in Docker (Linux)
         id: pack
-        shell: bash
+        shell: powershell
         run: |
-          docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash -c '
+          # Запускаем Linux-контейнер с Go для сборки
+          docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash -c "
             set -euo pipefail
             PKG=syspulse
-            VER=$(grep -oP "const Version = \"\K[0-9.]+" main.go)
-            echo "Building package ${PKG} version ${VER}"
+            VER=`grep -oP 'const Version = \"\K[0-9.]+' main.go`
+            echo `Building package `${PKG} version `${VER}`
             
             GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/syspulse .
             
-            ROOT=build/${PKG}_${VER}
-            mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
-            cp dist/syspulse "${ROOT}/usr/bin/${PKG}"
-            chmod 755 "${ROOT}/usr/bin/${PKG}"
+            ROOT=build/`${PKG}_`${VER}
+            mkdir -p `"`${ROOT}/DEBIAN`" `"`${ROOT}/usr/bin`"
+            cp dist/syspulse `"`${ROOT}/usr/bin/`${PKG}`"
+            chmod 755 `"`${ROOT}/usr/bin/`${PKG}`"
             
-            cat > "${ROOT}/DEBIAN/control" <<EOF
-          Package: ${PKG}
-          Version: ${VER}
+            cat > `"`${ROOT}/DEBIAN/control`" <<EOF
+          Package: `${PKG}
+          Version: `${VER}
           Section: utils
           Priority: optional
           Architecture: amd64
@@ -44,46 +44,48 @@ jobs:
           EOF
             
             mkdir -p dist
-            dpkg-deb --build --root-owner-group "${ROOT}" "dist/${PKG}_${VER}_amd64.deb"
-          '
+            dpkg-deb --build --root-owner-group `"`${ROOT}`" `"dist/`${PKG}_`${VER}_amd64.deb`"
+          "
           
-          VER=$(grep -oP 'const Version = "\K[0-9.]+' main.go)
-          echo "deb_path=dist/syspulse_${VER}_amd64.deb" >> $GITHUB_OUTPUT
+          # Сохраняем имя файла для следующих шагов
+          $VER = (Select-String -Path main.go -Pattern 'const Version = \"([0-9.]+)\"').Matches.Groups[1].Value
+          echo "deb_path=dist/syspulse_${VER}_amd64.deb" >> $env:GITHUB_OUTPUT
 
-      # Шаг 2: Загрузка в Nexus
       - name: Upload .deb to Nexus (APT deploy)
-        shell: bash
+        shell: powershell
         run: |
-          set -euo pipefail
-          DEB=$(basename "${{ steps.pack.outputs.deb_path }}")
-          curl --fail --silent --show-error \
-            --user "${{ secrets.NEXUS_USER }}:${{ secrets.NEXUS_PASSWORD }}" \
-            -H "Content-Type: multipart/form-data" \
-            --data-binary "@${{ steps.pack.outputs.deb_path }}" \
-            "http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/"
+          $DEB = (Get-Item "${{ steps.pack.outputs.deb_path }}").Name
+          $USER = "${{ secrets.NEXUS_USER }}"
+          $PASS = "${{ secrets.NEXUS_PASSWORD }}"
+          $HOST = "${{ secrets.NEXUS_HOST }}"
+          
+          # Используем curl встроенный в Windows
+          curl.exe --fail --silent --show-error `
+            --user "${USER}:${PASS}" `
+            -H "Content-Type: multipart/form-data" `
+            --data-binary "@${{ steps.pack.outputs.deb_path }}" `
+            "http://${HOST}:8081/repository/syspulse/"
+            
           echo "Package ${DEB} deployed to Nexus APT repository 'syspulse'."
 
-      # Шаг 3: Проверка установки
       - name: Verify install via apt in Ubuntu container
-        shell: bash
+        shell: powershell
         run: |
-          set -euo pipefail
-          echo "Installing syspulse from Nexus inside a clean ubuntu:22.04..."
-          docker run --rm ubuntu:22.04 bash -c '
+          $HOST = "${{ secrets.NEXUS_HOST }}"
+          docker run --rm ubuntu:22.04 bash -c "
             set -euo pipefail
             apt-get update -y
             apt-get install -y --no-install-recommends ca-certificates curl
-            echo "deb [trusted=yes] http://${{ secrets.NEXUS_HOST }}:8081/repository/syspulse/ stable main" > /etc/apt/sources.list.d/syspulse.list
+            echo 'deb [trusted=yes] http://${HOST}:8081/repository/syspulse/ stable main' > /etc/apt/sources.list.d/syspulse.list
             apt-get update
             apt-get install -y syspulse
-            echo "--- package info ---"
-            dpkg -s syspulse | grep -E "^(Package|Version|Architecture)"
-            echo "--- run app ---"
+            echo '--- package info ---'
+            dpkg -s syspulse | grep -E '^(Package|Version|Architecture)'
+            echo '--- run app ---'
             syspulse --version
-          '
+          "
           echo "Verification passed: syspulse installed from Nexus and runs correctly."
 
-      # Шаг 4: Артефакт (сохраняем .deb для аудита)
       - name: Save .deb as artifact
         if: always()
         uses: actions/upload-artifact@v4
