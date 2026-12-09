@@ -16,17 +16,20 @@ jobs:
       - name: Build and Package in Docker (Linux)
         shell: powershell
         run: |
-          # Создаем скрипт прямо в PowerShell с правильными окончаниями строк (LF)
+          # Создаем временный контейнер
+          $cid = docker create -w /app golang:1.21 bash -c "cat > build.sh && chmod +x build.sh && ./build.sh && sleep 1"
+          
+          # Создаем скрипт прямо в PowerShell (без \r)
           $script = @'
           #!/bin/bash
           set -eu
           PKG=syspulse
           VER=$(grep -oP 'const Version = "\K[0-9.]+' main.go)
           echo "Building package ${PKG} version ${VER}"
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/syspulse .
-          ROOT=build/${PKG}_${VER}
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/syspulse .
+          ROOT=/tmp/build/${PKG}_${VER}
           mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
-          cp dist/syspulse "${ROOT}/usr/bin/${PKG}"
+          cp /tmp/syspulse "${ROOT}/usr/bin/${PKG}"
           chmod 755 "${ROOT}/usr/bin/${PKG}"
           cat > "${ROOT}/DEBIAN/control" <<EOF
           Package: ${PKG}
@@ -39,21 +42,25 @@ jobs:
            Reads /proc and reports uptime, load average and memory info.
           Depends: libc6 (>= 2.17)
           EOF
-          mkdir -p dist
-          dpkg-deb --build --root-owner-group "${ROOT}" "dist/${PKG}_${VER}_amd64.deb"
-          echo "Build complete: dist/${PKG}_${VER}_amd64.deb"
+          mkdir -p /tmp/dist
+          dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/dist/${PKG}_${VER}_amd64.deb"
           '@
+          $script -replace "`r", "" | docker cp - "${cid}:/app/build.sh"
           
-          # Записываем скрипт, удаляя лишние \r
-          $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
+          # Копируем исходники внутрь контейнера
+          docker cp main.go "${cid}:/app/main.go"
           
-          # Создаем папку dist на всякий случай
+          # Запускаем контейнер (сборка внутри Linux, без монтирования папок!)
+          docker start -a $cid
+          
+          # Забираем готовый .deb файл из контейнера обратно на Windows
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          docker cp "${cid}:/tmp/dist" ./dist_temp
+          Move-Item -Path "dist_temp/*" -Destination "dist/"
+          Remove-Item -Recurse -Force "dist_temp"
+          docker rm $cid
           
-          # Запускаем контейнер и выполняем скрипт
-          docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash build.sh
-          
-          # Ищем свежесобранный файл
+          # Ищем файл
           $debFile = Get-ChildItem -Path dist\*.deb | Select-Object -First 1
           echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
         id: pack
