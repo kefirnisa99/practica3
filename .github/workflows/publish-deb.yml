@@ -16,13 +16,44 @@ jobs:
       - name: Build and Package in Docker (Linux)
         shell: powershell
         run: |
-          # Заранее создаем папку dist (чтобы у Docker были к ней права)
+          # Создаем скрипт прямо в PowerShell с правильными окончаниями строк (LF)
+          $script = @'
+          #!/bin/bash
+          set -eu
+          PKG=syspulse
+          VER=$(grep -oP 'const Version = "\K[0-9.]+' main.go)
+          echo "Building package ${PKG} version ${VER}"
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/syspulse .
+          ROOT=build/${PKG}_${VER}
+          mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
+          cp dist/syspulse "${ROOT}/usr/bin/${PKG}"
+          chmod 755 "${ROOT}/usr/bin/${PKG}"
+          cat > "${ROOT}/DEBIAN/control" <<EOF
+          Package: ${PKG}
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: DevOps Team <devops@example.com>
+          Description: Lightweight CLI tool for a system health snapshot
+           Reads /proc and reports uptime, load average and memory info.
+          Depends: libc6 (>= 2.17)
+          EOF
+          mkdir -p dist
+          dpkg-deb --build --root-owner-group "${ROOT}" "dist/${PKG}_${VER}_amd64.deb"
+          echo "Build complete: dist/${PKG}_${VER}_amd64.deb"
+          '@
+          
+          # Записываем скрипт, удаляя лишние \r
+          $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
+          
+          # Создаем папку dist на всякий случай
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           
-          # Запускаем bash, передавая ему наш скрипт
+          # Запускаем контейнер и выполняем скрипт
           docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash build.sh
           
-          # Находим собранный файл
+          # Ищем свежесобранный файл
           $debFile = Get-ChildItem -Path dist\*.deb | Select-Object -First 1
           echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
         id: pack
