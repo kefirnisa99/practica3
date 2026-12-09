@@ -68,19 +68,27 @@ jobs:
       - name: Verify install via apt in Ubuntu container
         shell: powershell
         run: |
-          # Переменная переименована в NEXUS_IP, чтобы не конфликтовать с системной $HOST
-          $NEXUS_IP = "${{ secrets.NEXUS_HOST }}"
+          # Создаем скрипт проверки без символов \r
+          $verifyScript = @'
+          #!/bin/bash
+          set -euo pipefail
+          apt-get update -y
+          apt-get install -y --no-install-recommends ca-certificates curl
+          echo "deb [trusted=yes] http://${NEXUS_HOST}:8081/repository/syspulse/ stable main" > /etc/apt/sources.list.d/syspulse.list
+          apt-get update
+          apt-get install -y syspulse
+          echo "--- package info ---"
+          dpkg -s syspulse | grep -E "^(Package|Version|Architecture)"
+          echo "--- run app ---"
+          syspulse --version
+          '@
+          $verifyScript -replace "`r", "" | Out-File -FilePath verify.sh -Encoding ascii
           
-          docker run --rm ubuntu:22.04 bash -c "
-            set -euo pipefail
-            apt-get update -y
-            apt-get install -y --no-install-recommends ca-certificates curl
-            echo 'deb [trusted=yes] http://${NEXUS_IP}:8081/repository/syspulse/ stable main' > /etc/apt/sources.list.d/syspulse.list
-            apt-get update
-            apt-get install -y syspulse
-            echo '--- package info ---'
-            dpkg -s syspulse | grep -E '^(Package|Version|Architecture)'
-            echo '--- run app ---'
-            syspulse --version
-          "
+          # Запускаем контейнер и передаем ему скрипт
+          docker run --rm `
+            -v "${PWD}:/src:ro" `
+            -w /src `
+            -e NEXUS_HOST="${{ secrets.NEXUS_HOST }}" `
+            ubuntu:22.04 bash verify.sh
+            
           echo "Verification passed: syspulse installed from Nexus and runs correctly."
