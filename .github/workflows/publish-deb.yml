@@ -13,21 +13,30 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Build and Package in Docker (Linux)
+      # ШАГ 1: Сборка и загрузка в Nexus напрямую из Linux-контейнера
+      - name: Build, Package and Publish in Docker (Linux)
         shell: powershell
         run: |
-          # 1. Создаем скрипт сборки
+          # Создаем скрипт, который соберет пакет и сразу загрузит его в Nexus
           $script = @'
           #!/bin/bash
           set -eu
+          
+          # Устанавливаем curl для загрузки
+          apt-get update && apt-get install -y curl
+          
           PKG=syspulse
           VER="1.2.0"
           echo "Building package ${PKG} version ${VER}"
+          
+          # Сборка
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/syspulse .
           ROOT=/tmp/build/${PKG}_${VER}
           mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
           cp /tmp/syspulse "${ROOT}/usr/bin/${PKG}"
           chmod 755 "${ROOT}/usr/bin/${PKG}"
+          
+          # Создание control файла
           cat > "${ROOT}/DEBIAN/control" <<EOF
           Package: ${PKG}
           Version: ${VER}
@@ -39,53 +48,32 @@ jobs:
            Reads /proc and reports uptime, load average and memory info.
           Depends: libc6 (>= 2.17)
           EOF
+          
+          # Упаковка
           dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/${PKG}_${VER}_amd64.deb"
-          # Ждем 5 секунд, чтобы Docker успел забрать файл до остановки контейнера
-          sleep 5
+          
+          # ЗАГРУЗКА В NEXUS ПРЯМО ОТСЮДА
+          echo "Uploading to Nexus..."
+          curl --fail --silent --show-error \
+            --user "${NEXUS_USER}:${NEXUS_PASSWORD}" \
+            -H "Content-Type: multipart/form-data" \
+            --data-binary "@/tmp/${PKG}_${VER}_amd64.deb" \
+            "http://${NEXUS_HOST}:8081/repository/syspulse/"
+            
+          echo "Package deployed to Nexus APT repository!"
           '@
           $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
           
-          # 2. Создаем контейнер
-          $cid = docker create -w /src golang:1.21 bash build.sh
-          
-          # 3. Копируем все нужные файлы
-          docker cp main.go "${cid}:/src/main.go"
-          docker cp go.mod "${cid}:/src/go.mod"
-          docker cp build.sh "${cid}:/src/build.sh"
-          
-          # 4. Запускаем сборку в ФОНЕ
-          docker start $cid
-          
-          # 5. Ждем, пока файл появится внутри контейнера
-          Start-Sleep -Seconds 2
-          
-          # 6. Забираем готовый файл
-          New-Item -ItemType Directory -Force -Path out_dist | Out-Null
-          docker cp "${cid}:/tmp/syspulse_1.2.0_amd64.deb" "out_dist/syspulse.deb"
-          
-          # 7. Удаляем контейнер
-          docker rm -f $cid
-          
-          # 8. Путь для следующего шага
-          $debFile = Get-Item "out_dist/syspulse.deb"
-          echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
-        id: pack
+          # Запускаем контейнер и передаем ему секреты через переменные окружения (-e)
+          docker run --rm `
+            -v "${PWD}:/src:ro" `
+            -w /src `
+            -e NEXUS_HOST="${{ secrets.NEXUS_HOST }}" `
+            -e NEXUS_USER="${{ secrets.NEXUS_USER }}" `
+            -e NEXUS_PASSWORD="${{ secrets.NEXUS_PASSWORD }}" `
+            golang:1.21 bash build.sh
 
-      - name: Upload .deb to Nexus (APT deploy)
-        shell: powershell
-        run: |
-          $HOST = "${{ secrets.NEXUS_HOST }}"
-          $USER = "${{ secrets.NEXUS_USER }}"
-          $PASS = "${{ secrets.NEXUS_PASSWORD }}"
-          
-          curl.exe --fail --silent --show-error `
-            --user "${USER}:${PASS}" `
-            -H "Content-Type: multipart/form-data" `
-            --data-binary "@${{ steps.pack.outputs.deb_path }}" `
-            "http://${HOST}:8081/repository/syspulse/"
-            
-          echo "Package deployed to Nexus APT repository 'syspulse'."
-
+      # ШАГ 2: Проверка установки в Ubuntu
       - name: Verify install via apt in Ubuntu container
         shell: powershell
         run: |
@@ -103,11 +91,3 @@ jobs:
             syspulse --version
           "
           echo "Verification passed: syspulse installed from Nexus and runs correctly."
-
-      - name: Save .deb as artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: syspulse-deb
-          path: out_dist/*.deb
-          retention-days: 7
