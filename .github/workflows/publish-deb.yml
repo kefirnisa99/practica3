@@ -13,18 +13,17 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Шаг 1: Сборка (запускаем наш скрипт внутри Linux-контейнера)
       - name: Build and Package in Docker (Linux)
         shell: powershell
         run: |
-          docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash /app/build.sh
+          # Запускаем контейнер и сразу даем ему права на выполнение скрипта
+          docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash -c "chmod +x build.sh && ./build.sh"
           
-          # Ищем свежесобранный файл и сохраняем его путь
+          # Сохраняем путь к файлу
           $debFile = Get-ChildItem -Path dist\*.deb | Select-Object -First 1
           echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
         id: pack
 
-      # Шаг 2: Загрузка в Nexus
       - name: Upload .deb to Nexus (APT deploy)
         shell: powershell
         run: |
@@ -41,7 +40,6 @@ jobs:
             
           echo "Package ${DEB} deployed to Nexus APT repository 'syspulse'."
 
-      # Шаг 3: Проверка установки
       - name: Verify install via apt in Ubuntu container
         shell: powershell
         run: |
@@ -60,7 +58,6 @@ jobs:
           "
           echo "Verification passed: syspulse installed from Nexus and runs correctly."
 
-      # Шаг 4: Артефакт
       - name: Save .deb as artifact
         if: always()
         uses: actions/upload-artifact@v4
