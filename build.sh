@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -eu
 
 PKG=syspulse
 # Извлекаем версию из main.go
