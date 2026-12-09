@@ -16,12 +16,12 @@ jobs:
       - name: Build and Package in Docker (Linux)
         shell: powershell
         run: |
-          # 1. Создаем скрипт сборки (без монтирования папок)
+          # 1. Создаем скрипт сборки
           $script = @'
           #!/bin/bash
           set -eu
           PKG=syspulse
-          VER=$(grep -oP 'const Version = "\K[0-9.]+' main.go)
+          VER="1.2.0"
           echo "Building package ${PKG} version ${VER}"
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/syspulse .
           ROOT=/tmp/build/${PKG}_${VER}
@@ -40,20 +40,22 @@ jobs:
           Depends: libc6 (>= 2.17)
           EOF
           dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/${PKG}_${VER}_amd64.deb"
+          echo "=== Содержимое /tmp ==="
+          ls -la /tmp/
           '@
           $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
           
-          # 2. Создаем временный контейнер
+          # 2. Создаем контейнер
           $cid = docker create -w /src golang:1.21 bash build.sh
           
-          # 3. Копируем ВНУТРЬ контейнера исходники и скрипт
+          # 3. Копируем файлы
           docker cp main.go "${cid}:/src/main.go"
           docker cp build.sh "${cid}:/src/build.sh"
           
-          # 4. Запускаем контейнер
+          # 4. Запускаем
           docker start -a $cid
           
-          # 5. Забираем готовый файл из контейнера на Windows
+          # 5. Забираем файл (имя жестко задано)
           New-Item -ItemType Directory -Force -Path out_dist | Out-Null
           docker cp "${cid}:/tmp/syspulse_1.2.0_amd64.deb" "out_dist/syspulse.deb"
           
