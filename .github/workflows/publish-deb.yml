@@ -16,10 +16,7 @@ jobs:
       - name: Build and Package in Docker (Linux)
         shell: powershell
         run: |
-          # 1. Создаем временную папку на Windows для результата
-          New-Item -ItemType Directory -Force -Path out_dist | Out-Null
-          
-          # 2. Создаем скрипт сборки и сохраняем его локально
+          # 1. Создаем скрипт сборки (без монтирования папок)
           $script = @'
           #!/bin/bash
           set -eu
@@ -43,21 +40,27 @@ jobs:
           Depends: libc6 (>= 2.17)
           EOF
           dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/${PKG}_${VER}_amd64.deb"
-          cp /tmp/${PKG}_${VER}_amd64.deb /output/
           '@
           $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
           
-          # 3. Запускаем Docker. 
-          # Монтируем текущую папку в /src только для чтения (:ro)
-          # Монтируем папку out_dist в /output для записи
-          docker run --rm `
-            -v "${PWD}:/src:ro" `
-            -v "${PWD}/out_dist:/output" `
-            -w /src `
-            golang:1.21 bash build.sh
+          # 2. Создаем временный контейнер
+          $cid = docker create -w /src golang:1.21 bash build.sh
           
-          # 4. Забираем готовый файл
-          Move-Item -Path "out_dist/*.deb" -Destination "out_dist/syspulse.deb" -Force
+          # 3. Копируем ВНУТРЬ контейнера исходники и скрипт
+          docker cp main.go "${cid}:/src/main.go"
+          docker cp build.sh "${cid}:/src/build.sh"
+          
+          # 4. Запускаем контейнер
+          docker start -a $cid
+          
+          # 5. Забираем готовый файл из контейнера на Windows
+          New-Item -ItemType Directory -Force -Path out_dist | Out-Null
+          docker cp "${cid}:/tmp/syspulse_1.2.0_amd64.deb" "out_dist/syspulse.deb"
+          
+          # 6. Удаляем контейнер
+          docker rm $cid
+          
+          # 7. Путь для следующего шага
           $debFile = Get-Item "out_dist/syspulse.deb"
           echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
         id: pack
