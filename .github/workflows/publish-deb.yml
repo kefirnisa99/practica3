@@ -16,10 +16,13 @@ jobs:
       - name: Build and Package in Docker (Linux)
         shell: powershell
         run: |
-          # Запускаем контейнер и сразу даем ему права на выполнение скрипта
-          docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash -c "chmod +x build.sh && ./build.sh"
+          # Заранее создаем папку dist (чтобы у Docker были к ней права)
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
           
-          # Сохраняем путь к файлу
+          # Запускаем bash, передавая ему наш скрипт
+          docker run --rm -v "${PWD}:/app" -w /app golang:1.21 bash build.sh
+          
+          # Находим собранный файл
           $debFile = Get-ChildItem -Path dist\*.deb | Select-Object -First 1
           echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
         id: pack
