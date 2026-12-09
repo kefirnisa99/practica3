@@ -40,6 +40,8 @@ jobs:
           Depends: libc6 (>= 2.17)
           EOF
           dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/${PKG}_${VER}_amd64.deb"
+          # Ждем 5 секунд, чтобы Docker успел забрать файл до остановки контейнера
+          sleep 5
           '@
           $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
           
@@ -51,17 +53,20 @@ jobs:
           docker cp go.mod "${cid}:/src/go.mod"
           docker cp build.sh "${cid}:/src/build.sh"
           
-          # 4. Запускаем сборку
-          docker start -a $cid
+          # 4. Запускаем сборку в ФОНЕ
+          docker start $cid
           
-          # 5. Забираем готовый файл
+          # 5. Ждем, пока файл появится внутри контейнера
+          Start-Sleep -Seconds 2
+          
+          # 6. Забираем готовый файл
           New-Item -ItemType Directory -Force -Path out_dist | Out-Null
           docker cp "${cid}:/tmp/syspulse_1.2.0_amd64.deb" "out_dist/syspulse.deb"
           
-          # 6. Удаляем контейнер
-          docker rm $cid
+          # 7. Удаляем контейнер
+          docker rm -f $cid
           
-          # 7. Путь для следующего шага
+          # 8. Путь для следующего шага
           $debFile = Get-Item "out_dist/syspulse.deb"
           echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
         id: pack
