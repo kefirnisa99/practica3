@@ -16,10 +16,10 @@ jobs:
       - name: Build and Package in Docker (Linux)
         shell: powershell
         run: |
-          # Создаем временный контейнер
-          $cid = docker create -w /app golang:1.21 bash -c "cat > build.sh && chmod +x build.sh && ./build.sh && sleep 1"
+          # 1. Создаем временную папку на Windows для результата
+          New-Item -ItemType Directory -Force -Path out_dist | Out-Null
           
-          # Создаем скрипт прямо в PowerShell (без \r)
+          # 2. Создаем скрипт сборки и сохраняем его локально
           $script = @'
           #!/bin/bash
           set -eu
@@ -42,33 +42,29 @@ jobs:
            Reads /proc and reports uptime, load average and memory info.
           Depends: libc6 (>= 2.17)
           EOF
-          mkdir -p /tmp/dist
-          dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/dist/${PKG}_${VER}_amd64.deb"
+          dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/${PKG}_${VER}_amd64.deb"
+          cp /tmp/${PKG}_${VER}_amd64.deb /output/
           '@
-          $script -replace "`r", "" | docker cp - "${cid}:/app/build.sh"
+          $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
           
-          # Копируем исходники внутрь контейнера
-          docker cp main.go "${cid}:/app/main.go"
+          # 3. Запускаем Docker. 
+          # Монтируем текущую папку в /src только для чтения (:ro)
+          # Монтируем папку out_dist в /output для записи
+          docker run --rm `
+            -v "${PWD}:/src:ro" `
+            -v "${PWD}/out_dist:/output" `
+            -w /src `
+            golang:1.21 bash build.sh
           
-          # Запускаем контейнер (сборка внутри Linux, без монтирования папок!)
-          docker start -a $cid
-          
-          # Забираем готовый .deb файл из контейнера обратно на Windows
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          docker cp "${cid}:/tmp/dist" ./dist_temp
-          Move-Item -Path "dist_temp/*" -Destination "dist/"
-          Remove-Item -Recurse -Force "dist_temp"
-          docker rm $cid
-          
-          # Ищем файл
-          $debFile = Get-ChildItem -Path dist\*.deb | Select-Object -First 1
+          # 4. Забираем готовый файл
+          Move-Item -Path "out_dist/*.deb" -Destination "out_dist/syspulse.deb" -Force
+          $debFile = Get-Item "out_dist/syspulse.deb"
           echo "deb_path=$($debFile.FullName)" >> $env:GITHUB_OUTPUT
         id: pack
 
       - name: Upload .deb to Nexus (APT deploy)
         shell: powershell
         run: |
-          $DEB = (Get-Item "${{ steps.pack.outputs.deb_path }}").Name
           $HOST = "${{ secrets.NEXUS_HOST }}"
           $USER = "${{ secrets.NEXUS_USER }}"
           $PASS = "${{ secrets.NEXUS_PASSWORD }}"
@@ -79,7 +75,7 @@ jobs:
             --data-binary "@${{ steps.pack.outputs.deb_path }}" `
             "http://${HOST}:8081/repository/syspulse/"
             
-          echo "Package ${DEB} deployed to Nexus APT repository 'syspulse'."
+          echo "Package deployed to Nexus APT repository 'syspulse'."
 
       - name: Verify install via apt in Ubuntu container
         shell: powershell
@@ -104,5 +100,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: syspulse-deb
-          path: dist/*.deb
+          path: out_dist/*.deb
           retention-days: 7
