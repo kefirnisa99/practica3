@@ -13,30 +13,25 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # ШАГ 1: Сборка и загрузка в Nexus напрямую из Linux-контейнера
       - name: Build, Package and Publish in Docker (Linux)
         shell: powershell
         run: |
-          # Создаем скрипт, который соберет пакет и сразу загрузит его в Nexus
           $script = @'
           #!/bin/bash
           set -eu
           
-          # Устанавливаем curl для загрузки
           apt-get update && apt-get install -y curl
           
           PKG=syspulse
           VER="1.2.0"
           echo "Building package ${PKG} version ${VER}"
           
-          # Сборка
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/syspulse .
           ROOT=/tmp/build/${PKG}_${VER}
           mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
           cp /tmp/syspulse "${ROOT}/usr/bin/${PKG}"
           chmod 755 "${ROOT}/usr/bin/${PKG}"
           
-          # Создание control файла
           cat > "${ROOT}/DEBIAN/control" <<EOF
           Package: ${PKG}
           Version: ${VER}
@@ -49,10 +44,8 @@ jobs:
           Depends: libc6 (>= 2.17)
           EOF
           
-          # Упаковка
           dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/${PKG}_${VER}_amd64.deb"
           
-          # ЗАГРУЗКА В NEXUS ПРЯМО ОТСЮДА
           echo "Uploading to Nexus..."
           curl --fail --silent --show-error \
             --user "${NEXUS_USER}:${NEXUS_PASSWORD}" \
@@ -64,7 +57,6 @@ jobs:
           '@
           $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
           
-          # Запускаем контейнер и передаем ему секреты через переменные окружения (-e)
           docker run --rm `
             -v "${PWD}:/src:ro" `
             -w /src `
@@ -73,16 +65,17 @@ jobs:
             -e NEXUS_PASSWORD="${{ secrets.NEXUS_PASSWORD }}" `
             golang:1.21 bash build.sh
 
-      # ШАГ 2: Проверка установки в Ubuntu
       - name: Verify install via apt in Ubuntu container
         shell: powershell
         run: |
-          $HOST = "${{ secrets.NEXUS_HOST }}"
+          # Переменная переименована в NEXUS_IP, чтобы не конфликтовать с системной $HOST
+          $NEXUS_IP = "${{ secrets.NEXUS_HOST }}"
+          
           docker run --rm ubuntu:22.04 bash -c "
             set -euo pipefail
             apt-get update -y
             apt-get install -y --no-install-recommends ca-certificates curl
-            echo 'deb [trusted=yes] http://${HOST}:8081/repository/syspulse/ stable main' > /etc/apt/sources.list.d/syspulse.list
+            echo 'deb [trusted=yes] http://${NEXUS_IP}:8081/repository/syspulse/ stable main' > /etc/apt/sources.list.d/syspulse.list
             apt-get update
             apt-get install -y syspulse
             echo '--- package info ---'
