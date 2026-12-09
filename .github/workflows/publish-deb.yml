@@ -40,22 +40,21 @@ jobs:
           Depends: libc6 (>= 2.17)
           EOF
           dpkg-deb --build --root-owner-group "${ROOT}" "/tmp/${PKG}_${VER}_amd64.deb"
-          echo "=== Содержимое /tmp ==="
-          ls -la /tmp/
           '@
           $script -replace "`r", "" | Out-File -FilePath build.sh -Encoding ascii
           
           # 2. Создаем контейнер
           $cid = docker create -w /src golang:1.21 bash build.sh
           
-          # 3. Копируем файлы
+          # 3. Копируем все нужные файлы
           docker cp main.go "${cid}:/src/main.go"
+          docker cp go.mod "${cid}:/src/go.mod"
           docker cp build.sh "${cid}:/src/build.sh"
           
-          # 4. Запускаем
+          # 4. Запускаем сборку
           docker start -a $cid
           
-          # 5. Забираем файл (имя жестко задано)
+          # 5. Забираем готовый файл
           New-Item -ItemType Directory -Force -Path out_dist | Out-Null
           docker cp "${cid}:/tmp/syspulse_1.2.0_amd64.deb" "out_dist/syspulse.deb"
           
